@@ -486,6 +486,7 @@ var SCENARIO_TEMPLATES = [
 function defaultSettings() {
   return {
     baseUrl: "https://api.openai.com/v1", apiKey: "", chatModel: "", imageModel: "",
+    cfAccountId: "", cfApiToken: "", cfImageModel: "@cf/black-forest-labs/flux-1-schnell",
     imageSize: "1024x1536", autoRead: false, autoCapture: true,
     voiceEngine: "builtin", breezyReady: false
   };
@@ -611,7 +612,15 @@ function characterById(id) { return state.characters.filter(function (c) { retur
 function scenarioById(id) { return state.scenarios.filter(function (s) { return s.id === id; })[0] || null; }
 function roomById(id) { return state.rooms.filter(function (r) { return r.id === id; })[0] || null; }
 function apiReady() { return !!(state.settings.apiKey && state.settings.chatModel && state.settings.baseUrl); }
-function imageReady() { return !!(state.settings.apiKey && state.settings.imageModel && state.settings.baseUrl); }
+function cloudflareImageReady() {
+  var s = state.settings;
+  return !!(String(s.cfAccountId || "").trim() && String(s.cfApiToken || "").trim() &&
+    String(s.cfImageModel || "").trim());
+}
+function imageReady() {
+  return cloudflareImageReady() ||
+    !!(state.settings.apiKey && state.settings.imageModel && state.settings.baseUrl);
+}
 
 function avatarHtml(c, cls) {
   if (!c) return '<div class="avatar ' + (cls || "") + '">?</div>';
@@ -953,7 +962,7 @@ function openCharacterForm(existing, template) {
     '<button type="button" class="btn small" id="char-photo-ai">' + I.wand + "AI 生成寫實照片</button>" +
     '<button type="button" class="btn small ghost" id="char-photo-remove" ' + (draftPhoto ? "" : "hidden") + ">移除照片</button>" +
     '<input type="file" id="char-photo-file" accept="image/*" hidden />' +
-    '<div class="hint" id="char-photo-hint">照片只存在這台裝置。AI 生成需要先在設定填好生圖模型。</div>' +
+    '<div class="hint" id="char-photo-hint">照片只存在這台裝置。AI 生成需要先在設定填好 Cloudflare 免費生圖，或上方 API 的生圖模型。</div>' +
     "</div></div>" +
     '<div class="form-grid two">' +
     field("名字 *", textInput("name", d.name, "例如：江澈")) +
@@ -1014,7 +1023,7 @@ function openCharacterForm(existing, template) {
     var vals = formValues(sheet);
     if (!vals.name.trim()) { toast("先填角色名字，再生成照片"); return; }
     if (!imageReady()) {
-      toast("尚未設定生圖模型，請先到「設定」填 API 與生圖模型", 4500);
+      toast("尚未設定生圖，請先到「設定」填 Cloudflare 免費生圖，或 API 與生圖模型", 4500);
       return;
     }
     var btn = this;
@@ -1200,7 +1209,7 @@ function settingsHtml() {
       '" placeholder="例如 gpt-4o-mini" list="model-hints" autocomplete="off" spellcheck="false" />') +
     field("生圖模型", '<input class="input" name="imageModel" value="' + esc(s.imageModel) +
       '" placeholder="例如 gpt-image-1" list="model-hints" autocomplete="off" spellcheck="false" />',
-      "留空就不生成照片，聊天不受影響。") +
+      "留空就不生成照片，聊天不受影響。若下方 Cloudflare 已填好，照片會優先用 Cloudflare 免費額度。") +
     "</div>" +
     '<datalist id="model-hints">' + modelList + "</datalist>" +
     field("照片尺寸",
@@ -1215,9 +1224,38 @@ function settingsHtml() {
     '<span class="small muted" id="api-test-result"></span></div>' +
     "</form></div>" +
 
+    '<div class="card" style="margin-top:14px"><h2 class="section-title" style="margin-top:0">Cloudflare 免費生圖</h2>' +
+    '<p class="small muted" style="line-height:1.8;margin:0 0 12px">' +
+    "聊天照舊用上方 API；照片可改用 Cloudflare Workers AI 的免費額度（每天 10,000 Neurons，隔天重置）。" +
+    "到 Cloudflare dashboard 的 <strong>Workers AI → Use REST API</strong> 建立 API Token，並抄下同一頁的 Account ID，填在下面。" +
+    "Account ID 與 Token 只存在這台裝置，匯出備份不會包含 Token。兩欄都填好並儲存後，手動拍照與張力自動捕捉都會優先用 Cloudflare；" +
+    "清空任一欄並儲存，就回到上方 API 的生圖模型。</p>" +
+    '<form id="cf-form">' +
+    field("Cloudflare Account ID",
+      textInput("cfAccountId", s.cfAccountId, "例如 0123456789abcdef…", 'autocomplete="off" spellcheck="false"')) +
+    field("Cloudflare API Token",
+      '<input class="input" type="password" name="cfApiToken" value="' + esc(s.cfApiToken) +
+      '" placeholder="貼上 Workers AI 的 API Token" autocomplete="off" spellcheck="false" />',
+      "只存在這台裝置，呼叫時直接送到 Cloudflare，不經過其他伺服器。不要把 Token 貼到聊天或公開的地方。") +
+    field("Cloudflare 生圖模型",
+      textInput("cfImageModel", s.cfImageModel || "@cf/black-forest-labs/flux-1-schnell",
+        "@cf/black-forest-labs/flux-1-schnell", 'autocomplete="off" spellcheck="false"'),
+      "預設 FLUX.1 schnell，速度快、免費額度最耐用；可改成 Workers AI 其他生圖模型。") +
+    '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+    '<button type="submit" class="btn primary">' + I.check + "儲存 Cloudflare 設定</button>" +
+    '<button type="button" class="btn" id="cf-test">測試生圖</button>' +
+    '<span class="small muted" id="cf-status">' +
+    (cloudflareImageReady() ? "已啟用：照片優先用 Cloudflare 免費額度。"
+      : "尚未啟用：照片使用上方 API 的生圖模型。") + "</span></div>" +
+    '<div id="cf-test-preview" hidden style="margin-top:12px">' +
+    '<img id="cf-test-img" alt="Cloudflare 測試生成的圖片" ' +
+    'style="width:min(220px,100%);border-radius:14px;border:1px solid var(--border);display:block" />' +
+    '<div class="hint" style="margin-top:6px">測試圖只顯示在這裡，不會存進聊天紀錄。</div></div>' +
+    "</form></div>" +
+
     '<div class="card" style="margin-top:14px"><h2 class="section-title" style="margin-top:0">朗讀與照片</h2>' +
     switchRow("autoRead", "自動朗讀新回覆", "角色每回覆一則，就自動唸出來。", s.autoRead) +
-    switchRow("autoCapture", "張力高時自動留下照片", "情緒張力到達 9 以上時自動捕捉一張，8 則訊息內最多一張。需要生圖模型。", s.autoCapture) +
+    switchRow("autoCapture", "張力高時自動留下照片", "情緒張力到達 9 以上時自動捕捉一張，8 則訊息內最多一張。需要已設定生圖（Cloudflare 或上方生圖模型）。", s.autoCapture) +
     '<div class="field" style="margin-top:14px"><label>朗讀引擎</label>' +
     '<select class="input" id="voice-engine">' +
     '<option value="builtin"' + (s.voiceEngine === "builtin" ? " selected" : "") + ">裝置內建朗讀</option>" +
@@ -1240,7 +1278,7 @@ function settingsHtml() {
     '<p class="small muted" style="line-height:1.8;margin:0 0 12px">' +
     "角色、情境、對話、照片與設定都只存在這台裝置（" +
     (storageMode === "indexeddb" ? "IndexedDB" : storageMode === "localstorage" ? "localStorage" : "暫存，瀏覽器儲存不可用") +
-    "）。換手機或清瀏覽器資料前，先匯出備份。備份檔不含 API Key。" +
+    "）。換手機或清瀏覽器資料前，先匯出備份。備份檔不含 API Key 與 Cloudflare Token。" +
     '<span id="storage-usage"></span></p>' +
     '<div class="row" style="gap:8px;flex-wrap:wrap">' +
     '<button type="button" class="btn" id="export-btn">' + I.download + "匯出備份</button>" +
@@ -1250,7 +1288,7 @@ function settingsHtml() {
     "</div></div>" +
 
     '<p class="tiny muted" style="margin-top:18px;line-height:1.8">' +
-    "隱私說明：聊天內容與生圖提示會送到你自己填的 API 服務商處理，費用與內容政策依該服務商規定；" +
+    "隱私說明：聊天內容會送到你自己填的 API 服務商處理，生圖提示會送到你設定的生圖服務（Cloudflare 或上方 API），費用與內容政策依各服務商規定；" +
     "除此之外，本頁不把紀錄傳到任何伺服器。BreezyVoice 朗讀全程在裝置上執行。" +
     "所有角色與使用者都應為成年人。</p>" +
     "</div>";
@@ -1290,6 +1328,45 @@ function bindSettings() {
       out.textContent = "連線成功，這把金鑰可用 " + models.length + " 個模型。點模型欄位可挑選，記得按儲存。";
     } catch (e) {
       out.textContent = "連線失敗：" + friendlyApiError(e);
+    } finally { btn.disabled = false; }
+  });
+  $("#cf-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var vals = formValues(e.target);
+    state.settings.cfAccountId = vals.cfAccountId.trim();
+    state.settings.cfApiToken = vals.cfApiToken.trim();
+    state.settings.cfImageModel = vals.cfImageModel.trim() || "@cf/black-forest-labs/flux-1-schnell";
+    saveStateNow();
+    var st = $("#cf-status");
+    if (cloudflareImageReady()) {
+      if (st) st.textContent = "已啟用：照片優先用 Cloudflare 免費額度。";
+      toast("Cloudflare 免費生圖已儲存並啟用");
+    } else {
+      if (st) st.textContent = "尚未啟用：照片使用上方 API 的生圖模型。";
+      toast(state.settings.cfAccountId || state.settings.cfApiToken
+        ? "已儲存（Account ID 與 Token 都填好才會啟用）" : "已儲存，Cloudflare 生圖未啟用");
+    }
+  });
+  $("#cf-test").addEventListener("click", async function () {
+    var vals = formValues($("#cf-form"));
+    var out = $("#cf-status");
+    var btn = this;
+    var cfg = {
+      accountId: vals.cfAccountId.trim(), token: vals.cfApiToken.trim(),
+      model: vals.cfImageModel.trim() || "@cf/black-forest-labs/flux-1-schnell"
+    };
+    if (!cfg.accountId || !cfg.token) { out.textContent = "先填 Account ID 與 API Token，再按測試生圖。"; return; }
+    btn.disabled = true;
+    out.innerHTML = '<span class="spinner"></span> Cloudflare 生圖中…';
+    try {
+      var img = await generateCloudflareImage(
+        "A calm seaside town at golden hour, soft warm light, photorealistic photograph, no people, no text.",
+        cfg);
+      var box = $("#cf-test-preview"), im = $("#cf-test-img");
+      if (box && im) { im.src = img; box.hidden = false; }
+      out.textContent = "測試成功，Cloudflare 生圖可用。記得按「儲存 Cloudflare 設定」才會正式啟用。";
+    } catch (e) {
+      out.textContent = "測試失敗：" + friendlyApiError(e);
     } finally { btn.disabled = false; }
   });
   $$("[data-switch]").forEach(function (el) {
@@ -1460,7 +1537,7 @@ async function enableBreezy() {
 /* ---------------- export / import ---------------- */
 function exportBackup() {
   var data = JSON.parse(JSON.stringify(state));
-  if (data.settings) data.settings.apiKey = "";
+  if (data.settings) { data.settings.apiKey = ""; data.settings.cfApiToken = ""; }
   data.exportedAt = new Date().toISOString();
   data.app = "rp-chat-pwa";
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -1472,7 +1549,7 @@ function exportBackup() {
   document.body.appendChild(a);
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 800);
-  toast("備份已匯出（不含 API Key）");
+  toast("備份已匯出（不含 API Key 與 Cloudflare Token）");
 }
 async function importBackup(file) {
   try {
@@ -1484,13 +1561,15 @@ async function importBackup(file) {
     var ok = await confirmSheet({
       title: "匯入備份？",
       body: "備份裡有 " + (raw.characters || []).length + " 個角色、" + (raw.scenarios || []).length +
-        " 個情境、" + (raw.rooms || []).length + " 個聊天室。匯入會取代目前裝置上的全部紀錄（目前的 API Key 會保留）。",
+        " 個情境、" + (raw.rooms || []).length + " 個聊天室。匯入會取代目前裝置上的全部紀錄（目前的 API Key 與 Cloudflare Token 會保留）。",
       yes: "取代並匯入", danger: true
     });
     if (!ok) return;
     var keepKey = state.settings.apiKey;
+    var keepCfToken = state.settings.cfApiToken;
     state = normalizeState(raw);
     if (!state.settings.apiKey) state.settings.apiKey = keepKey;
+    state.settings.cfApiToken = keepCfToken; /* backups never carry the token */
     await saveStateNow();
     go("rooms");
     toast("備份已匯入");
@@ -1564,7 +1643,7 @@ async function apiFetch(path, options) {
 }
 function friendlyApiError(e) {
   if (!e) return "未知錯誤";
-  if (e.code === "network") return e.message;
+  if (e.cf || e.code === "network") return e.message;
   if (e.status === 401 || e.status === 403) return "API Key 無效或權限不足（" + e.message + "）";
   if (e.status === 404) return "找不到模型或位址，請檢查 Base URL 與模型名稱（" + e.message + "）";
   if (e.status === 429) return "API 額度或速率受限，稍等一下再試（" + e.message + "）";
@@ -1802,7 +1881,100 @@ function buildMomentPrompt(character, scenario, brief) {
   parts.push(IMAGE_STYLE);
   return parts.join(" ");
 }
+function cfError(message, status) {
+  var e = new Error(message);
+  e.cf = true;
+  if (status) e.status = status;
+  return e;
+}
+function base64FromBuffer(buf) {
+  var bytes = new Uint8Array(buf), out = "", CHUNK = 0x8000;
+  for (var i = 0; i < bytes.length; i += CHUNK) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(out);
+}
+function dataUrlFromBase64(b64) {
+  var clean = String(b64 || "").replace(/^data:image\/[a-z]+;base64,/i, "").replace(/\s+/g, "");
+  if (!clean) return null;
+  var mime = clean.indexOf("/9j/") === 0 ? "image/jpeg"
+    : clean.indexOf("iVBOR") === 0 ? "image/png"
+    : clean.indexOf("UklGR") === 0 ? "image/webp" : "image/png";
+  return "data:" + mime + ";base64," + clean;
+}
+async function parseCloudflareImageResponse(resp) {
+  var ctype = String(resp.headers.get("content-type") || "").toLowerCase();
+  if (ctype.indexOf("application/json") >= 0 || ctype.indexOf("+json") >= 0) {
+    var data = await resp.json().catch(function () { return null; });
+    var image = data && data.result && data.result.image;
+    var url = dataUrlFromBase64(image);
+    if (url) return url;
+    var detail = data && data.errors && data.errors[0] &&
+      (data.errors[0].message || data.errors[0].code);
+    throw cfError("Cloudflare 沒有回傳圖片" + (detail ? "（" + detail + "）" : "") +
+      "，請確認生圖模型名稱是否正確。", resp.status);
+  }
+  /* Some Workers AI image models answer with raw image bytes instead of JSON. */
+  var buf = await resp.arrayBuffer();
+  if (!buf || buf.byteLength < 100) throw cfError("Cloudflare 沒有回傳圖片，請稍後再試。", resp.status);
+  var mime = ctype.indexOf("image/") === 0 ? ctype.split(";")[0] : "image/png";
+  return "data:" + mime + ";base64," + base64FromBuffer(buf);
+}
+async function generateCloudflareImage(prompt, cfg) {
+  var accountId = String((cfg && cfg.accountId) || state.settings.cfAccountId || "").trim();
+  var token = String((cfg && cfg.token) || state.settings.cfApiToken || "").trim();
+  var model = String((cfg && cfg.model) || state.settings.cfImageModel ||
+    "@cf/black-forest-labs/flux-1-schnell").trim().replace(/^\/+/, "");
+  if (!accountId || !token) throw cfError("Cloudflare 設定不完整：請填 Account ID 與 API Token。");
+  var modelPath = model.split("/").map(function (seg) {
+    return encodeURIComponent(seg).replace(/%40/g, "@");
+  }).join("/");
+  var body = { prompt: prompt };
+  if (/flux-1-schnell/i.test(model)) body.steps = 4;
+  var resp;
+  try {
+    resp = await fetch(
+      "https://api.cloudflare.com/client/v4/accounts/" + encodeURIComponent(accountId) +
+        "/ai/run/" + modelPath,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+        body: JSON.stringify(body)
+      });
+  } catch (e) {
+    throw cfError("連不到 Cloudflare。請檢查網路；如果網路正常，可能是 Cloudflare API 擋下瀏覽器跨來源呼叫（CORS），" +
+      "這時網頁版無法直接生圖，可改用上方 API 的生圖模型，或稍後再試。");
+  }
+  if (!resp.ok) {
+    var detail = "";
+    try {
+      var errBody = await resp.clone().json();
+      var first = errBody && errBody.errors && errBody.errors[0];
+      detail = (first && (first.message || first.code)) ||
+        (errBody && errBody.error && (errBody.error.message || errBody.error)) || "";
+    } catch (e) {
+      try { detail = (await resp.text()).slice(0, 160); } catch (e2) { /* ignore */ }
+    }
+    var d = String(detail || "");
+    if (resp.status === 401 || resp.status === 403) {
+      throw cfError("Cloudflare Token 無效或權限不足：請確認 Token 是在 Workers AI → Use REST API 建立的，" +
+        "且 Account ID 沒有填錯。" + (d ? "（" + d + "）" : ""), resp.status);
+    }
+    if (resp.status === 429 || /neuron|quota|rate limit|too many|exceeded|limit/i.test(d)) {
+      throw cfError("Cloudflare 免費額度可能已用完或請求太頻繁：免費額度每天 10,000 Neurons，" +
+        "用完要等隔天重置；也可以先改用上方 API 的生圖模型。" + (d ? "（" + d + "）" : ""), resp.status);
+    }
+    if (resp.status === 404) {
+      throw cfError("Cloudflare 找不到這個 Account ID 或生圖模型，請檢查兩欄有沒有打錯。" +
+        (d ? "（" + d + "）" : ""), resp.status);
+    }
+    throw cfError("Cloudflare 生圖失敗（HTTP " + resp.status + (d ? "：" + d : "") + "），請稍後再試。", resp.status);
+  }
+  var dataUrl = await parseCloudflareImageResponse(resp);
+  return downscaleDataUrl(dataUrl, 1024, 0.87);
+}
 async function generateImage(prompt) {
+  if (cloudflareImageReady()) return generateCloudflareImage(prompt);
   var size = state.settings.imageSize || "1024x1536";
   async function attempt(sz) {
     var resp = await apiFetch("/images/generations", {
@@ -2063,7 +2235,7 @@ async function captureMoment(room, auto, presetBrief) {
   if (!character || ui.photoBusy) return;
   if (!imageReady()) {
     if (!auto) {
-      ui.notice = "還沒設定生圖模型：到「設定」填 API Key 與生圖模型，就能留下他此刻的照片。";
+      ui.notice = "還沒設定生圖：到「設定」填 Cloudflare 免費生圖，或 API Key 與生圖模型，就能留下他此刻的照片。";
       renderChat(false);
     }
     return;
